@@ -1,3 +1,4 @@
+import asyncio
 import os
 import logging
 import time
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Photo Zip Upload Service", version="1.0.0")
 OBJ_OUTPUT_DIR = Path(os.getenv("OBJ_OUTPUT_DIR", "/tmp/f"))
+processing_lock = asyncio.Lock()
 
 app.add_middleware(
     CORSMiddleware,
@@ -74,32 +76,40 @@ async def upload_zip(zip_file: UploadFile = File(...)) -> dict:
 
 
 @app.post("/process-zip")
-async def process_zip(zip_file: UploadFile = File(...)) -> dict:
-    filename = zip_file.filename or ""
+async def process_zip(file: UploadFile = File(...)) -> dict:
+    if processing_lock.locked():
+        logger.warning("Process zip rejected: another process is already running")
+        raise HTTPException(
+            status_code=409,
+            detail="Please wait until the current process finishes and try again",
+        )
+
+    filename = file.filename or ""
     logger.info("Process zip requested: filename=%s", filename)
     if not filename.lower().endswith(".zip"):
         logger.warning("Process zip rejected: invalid extension filename=%s", filename)
         raise HTTPException(status_code=400, detail="Please upload a .zip file")
 
-    file_bytes = await zip_file.read()
+    file_bytes = await file.read()
     if not file_bytes:
         logger.warning("Process zip rejected: empty file filename=%s", filename)
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-    logger.info("Process zip accepted: filename=%s size_bytes=%s", filename, len(file_bytes))
-    obj_filename, obj_bytes = PhotoZipService().process_zip(file_bytes, filename)
-    OBJ_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    obj_path = OBJ_OUTPUT_DIR / obj_filename
-    obj_path.write_bytes(obj_bytes)
-    logger.info("Obj file saved: path=%s size_bytes=%s", obj_path, len(obj_bytes))
+    async with processing_lock:
+        logger.info("Process zip started: filename=%s size_bytes=%s", filename, len(file_bytes))
+        obj_filename, obj_bytes = PhotoZipService().process_zip(file_bytes, filename)
+        OBJ_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        obj_path = OBJ_OUTPUT_DIR / obj_filename
+        obj_path.write_bytes(obj_bytes)
+        logger.info("Obj file saved: path=%s size_bytes=%s", obj_path, len(obj_bytes))
 
-    return {
-        "message": "Obj file processed and saved successfully",
-        "filename": obj_filename,
-        "path": str(obj_path),
-        "download_url": f"/obj-files/{obj_filename}",
-        "size_bytes": len(obj_bytes),
-    }
+        return {
+            "message": "Obj file processed and saved successfully",
+            "filename": obj_filename,
+            "path": str(obj_path),
+            "download_url": f"/obj-files/{obj_filename}",
+            "size_bytes": len(obj_bytes),
+        }
 
 
 @app.get("/obj-files/{filename}")

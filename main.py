@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 app = FastAPI(title="Photo Zip Upload Service", version="1.0.0")
 OBJ_OUTPUT_DIR = Path(os.getenv("OBJ_OUTPUT_DIR", "/tmp/f"))
 processing_lock = asyncio.Lock()
+latest_obj_filename: str | None = None
 
 app.add_middleware(
     CORSMiddleware,
@@ -58,6 +59,44 @@ def health_check() -> dict:
     return {"status": "ok"}
 
 
+def get_latest_obj_path() -> Path | None:
+    if latest_obj_filename:
+        obj_path = OBJ_OUTPUT_DIR / latest_obj_filename
+        if obj_path.is_file():
+            return obj_path
+
+    if not OBJ_OUTPUT_DIR.is_dir():
+        return None
+
+    obj_files = [path for path in OBJ_OUTPUT_DIR.glob("*.obj") if path.is_file()]
+    if not obj_files:
+        return None
+
+    return max(obj_files, key=lambda path: path.stat().st_mtime)
+
+
+def build_obj_metadata(obj_path: Path | None) -> dict | None:
+    if obj_path is None:
+        return None
+
+    return {
+        "filename": obj_path.name,
+        "download_url": f"/obj-files/{obj_path.name}",
+        "size_bytes": obj_path.stat().st_size,
+    }
+
+
+@app.get("/status")
+def get_status() -> dict:
+    logger.info("Status requested")
+    latest_obj = build_obj_metadata(get_latest_obj_path())
+    return {
+        "status": "busy" if processing_lock.locked() else "ready",
+        "is_processing": processing_lock.locked(),
+        "latest_obj": latest_obj,
+    }
+
+
 @app.post("/upload-zip")
 async def upload_zip(zip_file: UploadFile = File(...)) -> dict:
     filename = zip_file.filename or ""
@@ -77,6 +116,8 @@ async def upload_zip(zip_file: UploadFile = File(...)) -> dict:
 
 @app.post("/process-zip")
 async def process_zip(file: UploadFile = File(...)) -> dict:
+    global latest_obj_filename
+
     if processing_lock.locked():
         logger.warning("Process zip rejected: another process is already running")
         raise HTTPException(
@@ -101,6 +142,7 @@ async def process_zip(file: UploadFile = File(...)) -> dict:
         OBJ_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         obj_path = OBJ_OUTPUT_DIR / obj_filename
         obj_path.write_bytes(obj_bytes)
+        latest_obj_filename = obj_filename
         logger.info("Obj file saved: path=%s size_bytes=%s", obj_path, len(obj_bytes))
 
         return {
@@ -110,6 +152,22 @@ async def process_zip(file: UploadFile = File(...)) -> dict:
             "download_url": f"/obj-files/{obj_filename}",
             "size_bytes": len(obj_bytes),
         }
+
+
+@app.get("/obj-files/latest")
+def download_latest_obj_file() -> FileResponse:
+    logger.info("Latest obj file download requested")
+    obj_path = get_latest_obj_path()
+    if obj_path is None:
+        logger.warning("Latest obj file download rejected: no obj files found")
+        raise HTTPException(status_code=404, detail="No obj file available")
+
+    logger.info("Latest obj file download started: path=%s", obj_path)
+    return FileResponse(
+        obj_path,
+        media_type="text/plain",
+        filename=obj_path.name,
+    )
 
 
 @app.get("/obj-files/{filename}")

@@ -10,6 +10,7 @@ FastAPI backend for uploading photo `.zip` files, sending them to an external OB
 - Sends the zip URL to the external OBJ processor.
 - Saves the returned `.obj` file temporarily.
 - Provides a download endpoint for the generated `.obj`.
+- Exposes the processing status and latest available `.obj`.
 - Allows only one `/process-zip` job at a time.
 
 ## Tech Stack
@@ -174,6 +175,44 @@ Form data:
 file: file.zip
 ```
 
+### Status
+
+Returns whether the backend is currently processing a zip and the latest available `.obj`, if one exists.
+
+```http
+GET /status
+```
+
+Response while ready:
+
+```json
+{
+  "status": "ready",
+  "is_processing": false,
+  "latest_obj": {
+    "filename": "model.obj",
+    "download_url": "/obj-files/model.obj",
+    "size_bytes": 12345
+  }
+}
+```
+
+Response while processing:
+
+```json
+{
+  "status": "busy",
+  "is_processing": true,
+  "latest_obj": {
+    "filename": "previous-model.obj",
+    "download_url": "/obj-files/previous-model.obj",
+    "size_bytes": 12345
+  }
+}
+```
+
+If no `.obj` has been generated yet, `latest_obj` is `null`.
+
 ### Process Zip
 
 Uploads the zip, sends it to the OBJ processor, saves the returned `.obj` temporarily, and returns a download URL.
@@ -225,6 +264,14 @@ https://your-service.up.railway.app/obj-files/model.obj
 ```
 
 The file is stored temporarily. On Railway, temporary files can disappear after a restart, redeploy, or container replacement.
+
+### Download Latest OBJ File
+
+```http
+GET /obj-files/latest
+```
+
+Returns the latest available `.obj` file. If no model exists yet, it returns `404`.
 
 ### Clean Bucket
 
